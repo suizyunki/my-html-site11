@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>水準器</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:-apple-system,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+body{display:flex;flex-direction:column}
+main{flex:1;position:relative;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+nav{display:flex;justify-content:space-around;background:#000;border-top:1px solid #222;padding:8px 0 calc(6px + env(safe-area-inset-bottom));font-size:10px;text-align:center;color:#777}
+nav svg{display:block;margin:0 auto 4px;width:30px;height:22px;fill:currentColor}
+nav .on{color:#fff}
+@media(orientation:landscape){body{flex-direction:row}nav{flex-direction:column;border:0;padding:0 8px;padding-right:calc(8px + env(safe-area-inset-right))}}
+#start{position:absolute;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px}
+button{font:inherit;font-size:18px;padding:14px 34px;border:0;border-radius:30px;background:#fff;color:#000}
+</style>
+</head>
+<body>
+<main>
+  <canvas id="c"></canvas>
+  <div id="start">
+    <button id="go">計測を開始</button>
+    <div id="msg">画面の向きはロックして使ってください</div>
+  </div>
+</main>
+<nav>
+  <div><svg viewBox="0 0 30 22"><path d="M1 6h28v10H1zM5 6v6h1V6zm5 0v4h1V6zm5 0v6h1V6zm5 0v4h1V6zm5 0v6h1V6z" fill-rule="evenodd"/></svg>計測</div>
+  <div class="on"><svg viewBox="0 0 30 22"><path d="M1 5h9v12H1zM11 5h1a3 3 0 0 0 6 0h1v12h-8zM20 5h9v12h-9z"/></svg>水準器</div>
+</nav>
+<script>
+'use strict';
+const GREEN='#65c466', RED='#ea4d3d'; // 基準との差=赤、0°=緑
+const cv=document.getElementById('c'), g=cv.getContext('2d');
+const isIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const D=180/Math.PI;
+let W=0,H=0,u=null,raw=null,last=0,flat=false,ref=null,shown=0,history=[],m=0,zeroT=0,textRot=0;
+
+function resize(){const r=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*r;cv.height=H*r;g.setTransform(r,0,0,r,0,0)}
+addEventListener('resize',resize);resize();
+addEventListener('orientationchange',()=>{ref=null;setTimeout(resize,300)});
+
+// 重力の向きから「画面内の上方向」を直接求める（縦持ちでも値が暴れない）
+function onMotion(e){
+  const a=e.accelerationIncludingGravity;
+  if(!a||a.x===null)return;
+  let x=a.x,y=a.y,z=a.z;
+  if(isIOS){x=-x;y=-y;z=-z}
+  const o=((screen.orientation?screen.orientation.angle:window.orientation||0)+360)%360;
+  if(o===90)[x,y]=[-y,x];else if(o===270)[x,y]=[y,-x];else if(o===180)[x,y]=[-x,-y];
+  const n=Math.hypot(x,y,z);
+  if(n>1)raw=[x/n,y/n,z/n];
+}
+
+// 静止中は強く、動かしたときは弱く平滑化する
+function filter(t){
+  const dt=Math.min((t-last)/1000,.05);last=t;
+  if(!raw)return;
+  if(!u)u=raw.slice();
+  const diff=Math.hypot(raw[0]-u[0],raw[1]-u[1],raw[2]-u[2])*D;
+  const tau=diff>4?.025:diff>1.2?.06:.14;
+  const k=1-Math.exp(-dt/tau);
+  u=u.map((v,i)=>v+(raw[i]-v)*k);
+  const n=Math.hypot(...u);u=u.map(v=>v/n);
+  history.push([t,u.slice()]);
+  while(history[0][0]<t-500)history.shift();
+}
+
+const wrap=a=>((a+540)%360)-180;
+const roll=v=>Math.atan2(v[0],v[1])*D;
+const tilt=v=>[Math.asin(Math.max(-1,Math.min(1,v[0])))*D,Math.asin(Math.max(-1,Math.min(1,v[1])))*D];
+// 表示の整数は0.65°以上離れるまで変えない（ちらつき防止）
+const steady=v=>{if(Math.abs(wrap(v-shown))>.65)shown=Math.round(v);return shown};
+
+function label(text,rot,color){
+  g.save();g.translate(W/2,H/2);g.rotate(rot/D);
+  g.fillStyle=color;g.textAlign='center';g.textBaseline='middle';
+  g.font=`200 ${Math.min(W,H)*.19}px -apple-system,"Helvetica Neue",sans-serif`;
+  const w=g.measureText(text).width;
+  g.fillText(text,0,0);g.textAlign='left';g.fillText('°',w/2,0);
+  g.restore();
+}
+// 傾き phi の水平線より上側。d は前後の傾きによる線のずれ
+function half(phi,d){
+  const R=Math.hypot(W,H)*2,c=Math.cos(phi/D),s=Math.sin(phi/D),p=new Path2D();
+  const P=(x,y)=>[W/2+x*c-y*s,H/2+x*s+y*c];
+  p.moveTo(...P(-R,-d));p.lineTo(...P(R,-d));p.lineTo(...P(R,-R));p.lineTo(...P(-R,-R));p.closePath();
+  return p;
+}
+const lift=v=>v[2]*Math.max(W,H)*.55;
+const fill=c=>{g.fillStyle=c;g.fillRect(0,0,W,H)};
+const clipped=(paths,fn)=>{g.save();paths.forEach(p=>g.clip(p));fn();g.restore()};
+// 黒または赤から緑へなめらかに変える
+function mix(a,b){
+  const n=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),x=n(a),y=n(b);
+  return `rgb(${x.map((v,i)=>Math.round(v+(y[i]-v)*m))})`;
+}
+// 0°が少し続いたら緑へ
+function level(zero,t,dt){
+  if(!zero)zeroT=t;
+  const on=zero&&t-zeroT>150;
+  m=Math.max(0,Math.min(1,m+(on?dt:-dt)/250));
+}
+
+function drawUpright(t,dt){
+  const phi=roll(u);
+  let val,snap;
+  if(ref){val=steady(wrap(ref.roll-phi));snap=ref.roll-val}
+  else{const near=Math.round(phi/90)*90;val=steady(near-phi);snap=near-val}
+  level(val===0,t,dt);
+  const line=val===0?snap:phi, B=half(line,lift(u));
+  let white=mix('#000000',GREEN);
+  if(ref){
+    // 重なる所=白、片方だけ=赤(0°で緑)、どちらでもない所=黒
+    const A=half(ref.roll,ref.lift), diff=mix(RED,GREEN);
+    fill('#000');
+    clipped([A],()=>fill(diff));
+    clipped([B],()=>fill(diff));
+    clipped([A,B],()=>fill('#fff'));
+    label(val,line,'#fff');
+    clipped([A,B],()=>label(val,line,white));
+  }else{
+    fill(white);
+    clipped([B],()=>fill('#fff'));
+    label(val,line,'#fff');
+    clipped([B],()=>label(val,line,white));
+  }
+  // 横持ちのときの左右の短い線
+  const along=H>W?Math.abs(Math.sin(line/D)):Math.abs(Math.cos(line/D));
+  if(along>.75){
+    const S=Math.min(W,H);
+    g.save();g.translate(W/2,H/2);g.rotate(line/D);
+    g.globalCompositeOperation='difference';g.fillStyle='#fff';
+    g.fillRect(-S*.5,-1.5,S*.11,3);g.fillRect(S*.39,-1.5,S*.11,3);
+    g.restore();
+  }
+}
+
+function drawFlat(t,dt){
+  const a=tilt(u), dx=a[0]-(ref?ref.tilt[0]:0), dy=a[1]-(ref?ref.tilt[1]:0);
+  const mag=Math.hypot(dx,dy), val=Math.abs(steady(mag));
+  level(val===0,t,dt);
+  const S=Math.min(W,H), r=S*.265, k=val===0?0:S*.0165;
+  const ox=dx*k, oy=-dy*k, cx=W/2, cy=H/2;
+  fill(mix(ref?RED:'#000000',GREEN));
+  const p=new Path2D();
+  p.arc(cx+ox,cy+oy,r,0,7);p.moveTo(cx-ox+r,cy-oy);p.arc(cx-ox,cy-oy,r,0,7);
+  g.fillStyle='#fff';g.fill(p,'evenodd');
+  g.strokeStyle='#fff';g.lineWidth=2;
+  g.beginPath();g.arc(cx+ox,cy+oy,r,0,7);g.stroke();
+  // 数字は円のずれる向きに合わせて回す
+  if(mag>1){textRot=Math.atan2(ox,-oy)*D;if(textRot>90)textRot-=180;if(textRot<=-90)textRot+=180}
+  label(val?-val:0,textRot,'#fff');
+}
+
+function frame(t){
+  const dt=Math.min(t-last,50);
+  filter(t);
+  if(u){
+    // 基準の固定中は平置き/縦の表示を切り替えない
+    if(!ref){const z=Math.abs(u[2]),was=flat;flat=flat?z>.6:z>.72;if(was!==flat){shown=0;m=0}}
+    flat?drawFlat(t,dt):drawUpright(t,dt);
+  }
+  requestAnimationFrame(frame);
+}
+
+// タップ：基準を固定／解除。指で触れる揺れを避けるため、少し前の姿勢を使う
+cv.addEventListener('pointerdown',()=>{
+  if(!u)return;
+  if(ref){ref=null;shown=0;return}
+  const t=performance.now()-120;
+  const v=(history.filter(h=>h[0]<=t).pop()||[0,u])[1];
+  ref={roll:roll(v),tilt:tilt(v),lift:lift(v)};shown=0;
+});
+
+document.getElementById('go').onclick=async()=>{
+  const msg=document.getElementById('msg');
+  try{
+    if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission&&await DeviceMotionEvent.requestPermission()!=='granted'){
+      msg.textContent='センサーが許可されていません。ページを開き直して「許可」を選んでください';return;
+    }
+  }catch(e){msg.textContent='センサーを使えません。https のページをSafariで開いてください';return}
+  addEventListener('devicemotion',onMotion);
+  navigator.wakeLock?.request('screen').catch(()=>{});
+  setTimeout(()=>{
+    if(raw)document.getElementById('start').style.display='none';
+    else msg.textContent='センサーの値が届きません。スマートフォンで開いてください';
+  },600);
+};
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
