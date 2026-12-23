@@ -61,7 +61,7 @@ function filter(t){
   if(!raw)return;
   if(!u)u=raw.slice();
   const diff=Math.hypot(raw[0]-u[0],raw[1]-u[1],raw[2]-u[2])*D;
-  const tau=diff>4?.025:diff>1.2?.06:.14;
+  const tau=Math.max(.06,.34/(1+(diff/1.6)**2));
   const k=1-Math.exp(-dt/tau);
   u=u.map((v,i)=>v+(raw[i]-v)*k);
   const n=Math.hypot(...u);u=u.map(v=>v/n);
@@ -90,7 +90,7 @@ function half(phi,d){
   p.moveTo(...P(-R,-d));p.lineTo(...P(R,-d));p.lineTo(...P(R,-R));p.lineTo(...P(-R,-R));p.closePath();
   return p;
 }
-const lift=v=>v[2]*Math.max(W,H)*.55;
+const lift=v=>v[2]*Math.max(W,H)*1.2;
 const fill=c=>{g.fillStyle=c;g.fillRect(0,0,W,H)};
 const clipped=(paths,fn)=>{g.save();paths.forEach(p=>g.clip(p));fn();g.restore()};
 // 黒または赤から緑へなめらかに変える
@@ -108,12 +108,13 @@ function level(zero,t,dt){
 function drawUpright(t,dt){
   const phi=roll(u);
   let val,snap;
-  if(ref){val=steady(wrap(ref.roll-phi));snap=ref.roll-val}
+  const own=ref&&!ref.flat;
+  if(own){val=steady(wrap(ref.roll-phi));snap=ref.roll-val}
   else{const near=Math.round(phi/90)*90;val=steady(near-phi);snap=near-val}
   level(val===0,t,dt);
   const line=val===0?snap:phi, B=half(line,lift(u));
-  let white=mix('#000000',GREEN);
-  if(ref){
+  let white=mix(ref?RED:'#000000',GREEN);
+  if(own){
     // 重なる所=白、片方だけ=赤(0°で緑)、どちらでもない所=黒
     const A=half(ref.roll,ref.lift), diff=mix(RED,GREEN);
     fill('#000');
@@ -133,9 +134,11 @@ function drawUpright(t,dt){
   if(along>.75){
     const S=Math.min(W,H);
     g.save();g.translate(W/2,H/2);g.rotate(line/D);
-    g.globalCompositeOperation='difference';g.fillStyle='#fff';
-    g.fillRect(-S*.5,-1.5,S*.11,3);g.fillRect(S*.39,-1.5,S*.11,3);
+    const bars=c=>{g.fillStyle=c;g.fillRect(-S*.5,-1.5,S*.11,3);g.fillRect(S*.39,-1.5,S*.11,3)};
     g.restore();
+    const draw=c=>{g.save();g.translate(W/2,H/2);g.rotate(line/D);bars(c);g.restore()};
+    draw('#fff');
+    clipped(own?[half(ref.roll,ref.lift),B]:[B],()=>draw(white));
   }
 }
 
@@ -143,9 +146,10 @@ function drawFlat(t,dt){
   const a=tilt(u), dx=a[0]-(ref?ref.tilt[0]:0), dy=a[1]-(ref?ref.tilt[1]:0);
   const mag=Math.hypot(dx,dy), val=Math.abs(steady(mag));
   level(val===0,t,dt);
-  const S=Math.min(W,H), r=S*.265, k=val===0?0:S*.0165;
+  const S=Math.min(W,H), r=S*.265, k=val===0?0:S*.0188;
   const ox=dx*k, oy=-dy*k, cx=W/2, cy=H/2;
-  fill(mix(ref?RED:'#000000',GREEN));
+  const bg=mix(ref?RED:'#000000',GREEN);
+  fill(bg);
   const p=new Path2D();
   p.arc(cx+ox,cy+oy,r,0,7);p.moveTo(cx-ox+r,cy-oy);p.arc(cx-ox,cy-oy,r,0,7);
   g.fillStyle='#fff';g.fill(p,'evenodd');
@@ -154,14 +158,15 @@ function drawFlat(t,dt){
   // 数字は円のずれる向きに合わせて回す
   if(mag>1){textRot=Math.atan2(ox,-oy)*D;if(textRot>90)textRot-=180;if(textRot<=-90)textRot+=180}
   label(val?-val:0,textRot,'#fff');
+  g.save();g.clip(p,'evenodd');label(val?-val:0,textRot,bg);g.restore();
 }
 
 function frame(t){
   const dt=Math.min(t-last,50);
   filter(t);
   if(u){
-    // 基準の固定中は平置き/縦の表示を切り替えない
-    if(!ref){const z=Math.abs(u[2]),was=flat;flat=flat?z>.6:z>.72;if(was!==flat){shown=0;m=0}}
+    // 平置きから約65°起こすまでは2つの円
+    const z=Math.abs(u[2]),was=flat;flat=flat?z>.42:z>.55;if(was!==flat){shown=0;m=0}
     flat?drawFlat(t,dt):drawUpright(t,dt);
   }
   requestAnimationFrame(frame);
@@ -173,7 +178,7 @@ cv.addEventListener('pointerdown',()=>{
   if(ref){ref=null;shown=0;return}
   const t=performance.now()-120;
   const v=(history.filter(h=>h[0]<=t).pop()||[0,u])[1];
-  ref={roll:roll(v),tilt:tilt(v),lift:lift(v)};shown=0;
+  ref={roll:roll(v),tilt:tilt(v),lift:lift(v),flat};shown=0;
 });
 
 document.getElementById('go').onclick=async()=>{
