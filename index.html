@@ -41,7 +41,16 @@ let W=0,H=0,u=null,raw=null,last=0,flat=false,ref=null,shown=0,history=[],m=0,ze
 
 function resize(){const r=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*r;cv.height=H*r;g.setTransform(r,0,0,r,0,0)}
 addEventListener('resize',resize);resize();
-addEventListener('orientationchange',()=>{ref=null;setTimeout(resize,300)});
+const angle=()=>((screen.orientation?screen.orientation.angle:window.orientation||0)+360)%360;
+let lastAngle=angle();
+addEventListener('orientationchange',()=>setTimeout(()=>{
+  const d=angle()-lastAngle;lastAngle=angle();
+  if(ref){
+    const c=Math.round(Math.cos(d*Math.PI/180)),n=Math.round(Math.sin(d*Math.PI/180)),[x,y]=ref.tilt;
+    ref.roll=((ref.roll-d+540)%360)-180;ref.tilt=[x*c-y*n,x*n+y*c];
+  }
+  u=null;history=[];lastPhi-=d;resize();
+},300));
 
 // 重力の向きから「画面内の上方向」を直接求める（縦持ちでも値が暴れない）
 function onMotion(e){
@@ -113,12 +122,11 @@ function drawUpright(t,dt){
   if(own){val=steady(wrap(ref.roll-phi));snap=ref.roll-val}
   else{const near=Math.round(phi/90)*90;val=steady(near-phi);snap=near-val}
   level(val===0,t,dt);
-  const keep=d=>own?Math.max(-H*.25,Math.min(H*.25,d)):d;
-  const line=val===0?snap:phi, B=half(line,keep(lift(u)));
+  const line=val===0?snap:phi, B=half(line,lift(u));
   let white=mix(ref?RED:'#000000',GREEN);
   if(own){
     // 重なる所=白、片方だけ=赤(0°で緑)、どちらでもない所=黒
-    const A=half(ref.roll,keep(ref.lift)), diff=mix(RED,GREEN);
+    const A=half(ref.roll,ref.lift), diff=mix(RED,GREEN);
     fill('#000');
     clipped([A],()=>fill(diff));
     clipped([B],()=>fill(diff));
@@ -140,7 +148,7 @@ function drawUpright(t,dt){
     g.restore();
     const draw=c=>{g.save();g.translate(W/2,H/2);g.rotate(line/D);bars(c);g.restore()};
     draw('#fff');
-    clipped(own?[half(ref.roll,keep(ref.lift)),B]:[B],()=>draw(white));
+    clipped(own?[half(ref.roll,ref.lift),B]:[B],()=>draw(white));
   }
 }
 
@@ -170,9 +178,8 @@ function frame(t){
     // 平置きから約65°起こすまでは2つの円
     const z=Math.abs(u[2]),was=flat;
     if(!ref)flat=flat?z>.42:z>.55;
-    // 平置きの基準は、起こしたら解除（全面赤のまま残さない）
-    else if(ref.flat&&z<.42){ref=null;flat=false}
-    // 縦の基準は、タップで解除するまで直線表示のまま
+    // 縦の基準は直線表示のまま。平置きの基準は起こすと赤地の直線になる
+    else if(ref.flat)flat=flat?z>.42:z>.55;
     if(was!==flat){shown=0;m=0}
     flat?drawFlat(t,dt):drawUpright(t,dt);
   }
